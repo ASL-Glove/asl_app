@@ -44,8 +44,8 @@ sealed interface BleConnectionState {
 @SuppressLint("MissingPermission") // Runtime permissions are handled by the screens.
 object BleGloveClient {
 
-    val SERVICE_UUID: UUID = UUID.fromString("19B10000-E8F2-537E-4F6C-D104768A1214")
-    val TEXT_CHARACTERISTIC_UUID: UUID = UUID.fromString("19B10001-E8F2-537E-4F6C-D104768A1214")
+    val SERVICE_UUID: UUID = UUID.fromString("ef58b65f-1036-475c-bac9-22f0fd9f4040")
+    val TEXT_CHARACTERISTIC_UUID: UUID = UUID.fromString("3acbe7e6-3476-4563-8b69-8751d8c8552f")
 
     private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     private const val SCAN_TIMEOUT_MS = 20_000L
