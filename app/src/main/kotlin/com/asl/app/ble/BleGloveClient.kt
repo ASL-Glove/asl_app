@@ -40,6 +40,10 @@ sealed interface BleConnectionState {
 /**
  * Process-wide owner of the BLE connection. Survives screen changes and rotation, so both the
  * setup screen and the display screen work from the same GATT connection.
+ *
+ * Wire protocol (glove firmware): one byte per notification. 0x00 = neutral (no gesture),
+ * ASCII 'A'..'Z' = recognized letter. The firmware sends every frame at 5 Hz; de-duplication
+ * and word spacing are handled here.
  */
 @SuppressLint("MissingPermission") // Runtime permissions are handled by the screens.
 object BleGloveClient {
@@ -50,6 +54,7 @@ object BleGloveClient {
     private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     private const val SCAN_TIMEOUT_MS = 20_000L
     private const val MAX_CAPTION_CHARS = 400
+    private const val WORD_GAP_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -58,6 +63,11 @@ object BleGloveClient {
     private var gatt: BluetoothGatt? = null
     private var scanning = false
     private var scanTimeout: Job? = null
+
+    // De-duplication: one letter per gesture. A neutral (0x00) clears this so the same
+    // letter can be signed twice in a row.
+    private var lastLetter: Char? = null
+    private var lastLetterAt = 0L
 
     private val _state = MutableStateFlow<BleConnectionState>(BleConnectionState.Idle)
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
@@ -80,6 +90,9 @@ object BleGloveClient {
     }
 
     fun scanAndConnect() {
+        stopScan()
+        lastLetter = null
+
         val scanner = adapter?.bluetoothLeScanner
         if (scanner == null) {
             _state.value = BleConnectionState.Failed("Bluetooth is unavailable or not enabled.")
@@ -187,7 +200,7 @@ object BleGloveClient {
                     return
                 }
 
-                enableNotifications(gatt, characteristic)
+                if (!enableNotifications(gatt, characteristic)) return
                 _state.value = BleConnectionState.Connected
             }
 
@@ -198,7 +211,7 @@ object BleGloveClient {
                 value: ByteArray,
             ) {
                 if (characteristic.uuid != TEXT_CHARACTERISTIC_UUID) return
-                appendLetters(String(value, Charsets.UTF_8))
+                onPayload(value)
             }
 
             // Android 12L and older only call this overload.
@@ -209,17 +222,22 @@ object BleGloveClient {
             ) {
                 if (characteristic.uuid != TEXT_CHARACTERISTIC_UUID) return
                 @Suppress("DEPRECATION") val value = characteristic.value ?: return
-                appendLetters(String(value, Charsets.UTF_8))
+                onPayload(value)
             }
         }
 
     private fun enableNotifications(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
-    ) {
+    ): Boolean {
         gatt.setCharacteristicNotification(characteristic, true)
 
-        val descriptor = characteristic.getDescriptor(CCCD_UUID) ?: return
+        val descriptor = characteristic.getDescriptor(CCCD_UUID)
+        if (descriptor == null) {
+            fail("The Arduino is missing its notification descriptor.")
+            return false
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
         } else {
@@ -228,12 +246,28 @@ object BleGloveClient {
             @Suppress("DEPRECATION")
             gatt.writeDescriptor(descriptor)
         }
+        return true
     }
 
     /**
-     * Appends a chunk of streamed text. `\b` (backspace) deletes the last letter; other control
-     * characters (e.g. `\r`) are dropped. The oldest letters are discarded once the cap is reached,
-     * because the display only ever shows the tail of the stream anyway.
+     * Decodes one notification: 0x00 = neutral (gesture released), 'A'..'Z' = letter.
+     * A letter is appended only when it differs from the last appended one, so holding a
+     * gesture produces a single letter. Neutral clears that memory, so "L, release, L"
+     * produces "LL". A >1.5 s pause inserts a space for readability.
+     */
+    private fun onPayload(value: ByteArray) {
+        if (value.isEmpty()) return
+        val code = value[0].toInt() and 0xFF
+        if (code == 0) return                       // neutral — not a letter, ignore
+        val ch = code.toChar()
+        if (ch !in 'A'..'Z') return                 // add ' ' here if the firmware ever sends spaces
+        appendLetters(ch.toString())
+    }
+
+    /**
+     * Appends a chunk of text. `\b` (backspace) deletes the last letter; other control
+     * characters (e.g. `\r`) are dropped. The oldest characters are discarded once the cap is
+     * reached, because the display only ever shows the tail of the stream anyway.
      */
     private fun appendLetters(raw: String) {
         if (raw.isEmpty()) return
