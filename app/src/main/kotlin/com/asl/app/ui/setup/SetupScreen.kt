@@ -118,7 +118,15 @@ fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewMode
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            Button(onClick = { if (uiState.connected) onConnected() else startSetup() }) {
+            Button(
+                onClick = {
+                    when {
+                        uiState.connected -> onConnected()
+                        uiState.busy -> viewModel.reset()   // Cancel: stop scan / abandon connect
+                        else -> startSetup()
+                    }
+                }
+            ) {
                 Text(
                     text =
                         when {
