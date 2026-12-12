@@ -21,6 +21,7 @@ class BleSetupViewModel(application: Application) : AndroidViewModel(application
 
     init {
         BleGloveClient.initialize(application)
+        BleGloveClient.autoConnectIfPossible()
     }
 
     /** Set when the screen itself rejects the flow (missing permission, Bluetooth off). */
@@ -64,6 +65,9 @@ private fun BleConnectionState.toUiState(): SetupUiState =
 
         BleConnectionState.Connected ->
             SetupUiState("Connected to the glove. Tap \"Continue\" to start the display.", connected = true)
+
+        BleConnectionState.Reconnecting ->
+            SetupUiState("Connection lost. Reconnecting…", busy = true)
 
         is BleConnectionState.Failed -> SetupUiState(message)
     }

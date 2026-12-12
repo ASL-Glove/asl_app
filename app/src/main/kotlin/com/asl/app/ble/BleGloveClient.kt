@@ -1,5 +1,6 @@
 package com.asl.app.ble
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -14,10 +15,13 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface BleConnectionState {
     data object Idle : BleConnectionState
@@ -34,27 +39,33 @@ sealed interface BleConnectionState {
     data object Connecting : BleConnectionState
     data object Discovering : BleConnectionState
     data object Connected : BleConnectionState
+    data object Reconnecting : BleConnectionState
     data class Failed(val message: String) : BleConnectionState
 }
 
 /**
- * Process-wide owner of the BLE connection. Survives screen changes and rotation, so both the
- * setup screen and the display screen work from the same GATT connection.
+ * Process-wide owner of the BLE connection. Remembers the last glove, connects straight to it
+ * on launch, and retries automatically when the link drops.
  *
- * Wire protocol (glove firmware): one byte per notification. 0x00 = neutral (no gesture),
- * ASCII 'A'..'Z' = recognized letter. The firmware sends every frame at 5 Hz; de-duplication
- * and word spacing are handled here.
+ * Wire protocol: one byte per notification. 0x00 = neutral, ASCII 'A'..'Z' = letter.
  */
 @SuppressLint("MissingPermission") // Runtime permissions are handled by the screens.
 object BleGloveClient {
 
+    // Must match glove.ino exactly.
     val SERVICE_UUID: UUID = UUID.fromString("ef58b65f-1036-475c-bac9-22f0fd9f4040")
     val TEXT_CHARACTERISTIC_UUID: UUID = UUID.fromString("3acbe7e6-3476-4563-8b69-8751d8c8552f")
 
     private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    private const val PREFS_NAME = "ble_glove"
+    private const val KEY_DEVICE_ADDRESS = "device_address"
+
     private const val SCAN_TIMEOUT_MS = 20_000L
+    private const val CONNECT_TIMEOUT_MS = 8_000L
+    private const val RECONNECT_ATTEMPTS = 4
+    private const val RECONNECT_DELAY_MS = 2_000L
     private const val MAX_CAPTION_CHARS = 400
-    private const val WORD_GAP_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -63,11 +74,13 @@ object BleGloveClient {
     private var gatt: BluetoothGatt? = null
     private var scanning = false
     private var scanTimeout: Job? = null
+    private var retryJob: Job? = null
 
-    // De-duplication: one letter per gesture. A neutral (0x00) clears this so the same
-    // letter can be signed twice in a row.
-    private var lastLetter: Char? = null
-    private var lastLetterAt = 0L
+    /** Non-null while a single connect attempt is in flight; completed by the GATT callbacks. */
+    private var opening: CompletableDeferred<Boolean>? = null
+
+    private var savedAddress: String? = null
+    private var userInitiatedDisconnect = false
 
     private val _state = MutableStateFlow<BleConnectionState>(BleConnectionState.Idle)
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
@@ -81,6 +94,9 @@ object BleGloveClient {
         adapter =
             (context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
                 .adapter
+        savedAddress =
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_DEVICE_ADDRESS, null)
     }
 
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
@@ -89,17 +105,51 @@ object BleGloveClient {
         _caption.value = ""
     }
 
-    fun scanAndConnect() {
-        stopScan()
-        lastLetter = null
+    /** Called once at app start: silently reconnect to the glove we used last time. */
+    fun autoConnectIfPossible() {
+        if (savedAddress == null) return
+        if (_state.value != BleConnectionState.Idle) return
+        if (!hasConnectPermission() || !isBluetoothEnabled()) return
 
-        val scanner = adapter?.bluetoothLeScanner
-        if (scanner == null) {
-            _state.value = BleConnectionState.Failed("Bluetooth is unavailable or not enabled.")
+        userInitiatedDisconnect = false
+        scope.launch {
+            if (!attemptConnectToSaved() && _state.value == BleConnectionState.Connecting) {
+                _state.value = BleConnectionState.Idle   // quiet fallback: user can scan
+            }
+        }
+    }
+
+    fun scanAndConnect() {
+        scanTimeout?.cancel()
+        retryJob?.cancel()
+        retryJob = null
+        opening?.complete(false)
+        opening = null
+        stopScan()
+        closeGatt()
+        userInitiatedDisconnect = false
+        clearCaption()
+
+        // Fast path: go straight to the remembered glove, no scanning.
+        if (savedAddress != null && hasConnectPermission() && isBluetoothEnabled()) {
+            scope.launch {
+                if (attemptConnectToSaved()) return@launch
+                if (userInitiatedDisconnect) return@launch
+                startScan()   // glove not reachable directly — fall back to scanning
+            }
             return
         }
 
-        closeGatt()
+        startScan()
+    }
+
+    private fun startScan() {
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            fail("Bluetooth is unavailable or not enabled.")
+            return
+        }
+
         _state.value = BleConnectionState.Scanning
 
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
@@ -114,7 +164,7 @@ object BleGloveClient {
                 delay(SCAN_TIMEOUT_MS)
                 if (scanning) {
                     fail(
-                        "Arduino not found. Make sure it is powered on and advertising, then try again."
+                        "Glove not found. Make sure it is powered on and advertising, then try again."
                     )
                 }
             }
@@ -124,12 +174,23 @@ object BleGloveClient {
     }
 
     fun disconnect() {
+        userInitiatedDisconnect = true
+        retryJob?.cancel()
+        retryJob = null
+        opening?.complete(false)
+        opening = null
+        scanTimeout?.cancel()
         stopScan()
         closeGatt()
         _state.value = BleConnectionState.Idle
     }
 
     fun showError(message: String) {
+        userInitiatedDisconnect = true
+        retryJob?.cancel()
+        retryJob = null
+        opening?.complete(false)
+        opening = null
         stopScan()
         closeGatt()
         _state.value = BleConnectionState.Failed(message)
@@ -139,23 +200,12 @@ object BleGloveClient {
         object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (!scanning) return
-
                 stopScan()
-                _state.value = BleConnectionState.Connecting
-
-                gatt =
-                    try {
-                        result.device.connectGatt(
-                            appContext,
-                            false,
-                            gattCallback,
-                            BluetoothDevice.TRANSPORT_LE,
-                        )
-                    } catch (_: Exception) {
-                        null
+                scope.launch {
+                    if (!attemptConnect(result.device) && !userInitiatedDisconnect) {
+                        fail("Could not connect to the glove. Make sure the sketch is running.")
                     }
-
-                if (gatt == null) fail("Unable to start the Arduino connection.")
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {
@@ -172,13 +222,11 @@ object BleGloveClient {
 
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     _state.value = BleConnectionState.Discovering
-                    if (!gatt.discoverServices()) {
-                        fail("Connected, but service discovery could not start.")
-                    }
+                    if (!gatt.discoverServices()) abandonAttempt()
                 } else if (
                     newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS
                 ) {
-                    fail("Connection failed or was lost. Please pair again.")
+                    onLinkLost()
                 }
             }
 
@@ -192,16 +240,14 @@ object BleGloveClient {
                         null
                     }
 
-                if (characteristic == null) {
-                    fail(
-                        "The board connected, but the ASL text characteristic was not found. " +
-                                "Check the Arduino sketch and characteristic UUID."
-                    )
+                if (characteristic == null || !enableNotifications(gatt, characteristic)) {
+                    abandonAttempt()
                     return
                 }
 
-                if (!enableNotifications(gatt, characteristic)) return
+                rememberDevice(gatt.device.address)
                 _state.value = BleConnectionState.Connected
+                opening?.complete(true)
             }
 
             @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -226,17 +272,70 @@ object BleGloveClient {
             }
         }
 
+    /** One connect attempt with a timeout. True once services are discovered and notify is on. */
+    private suspend fun attemptConnect(device: BluetoothDevice): Boolean {
+        if (!hasConnectPermission()) return false
+
+        closeGatt()
+        _state.value = BleConnectionState.Connecting
+
+        val result = CompletableDeferred<Boolean>()
+        opening = result
+
+        val newGatt =
+            try {
+                device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } catch (_: Exception) {
+                null
+            }
+
+        if (newGatt == null) {
+            opening = null
+            return false
+        }
+        gatt = newGatt
+
+        val connected = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { result.await() } ?: false
+        opening = null
+        if (!connected) closeGatt()
+        return connected
+    }
+
+    private suspend fun attemptConnectToSaved(): Boolean {
+        val address = savedAddress ?: return false
+        val device =
+            try {
+                adapter?.getRemoteDevice(address)
+            } catch (_: IllegalArgumentException) {
+                null
+            } ?: return false
+        return attemptConnect(device)
+    }
+
+    private fun rememberDevice(address: String) {
+        if (savedAddress == address) return
+        savedAddress = address
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putString(KEY_DEVICE_ADDRESS, address)?.apply()
+    }
+
+    private fun hasConnectPermission(): Boolean {
+        val context = appContext ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                    PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
     private fun enableNotifications(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
     ): Boolean {
         gatt.setCharacteristicNotification(characteristic, true)
 
-        val descriptor = characteristic.getDescriptor(CCCD_UUID)
-        if (descriptor == null) {
-            fail("The Arduino is missing its notification descriptor.")
-            return false
-        }
+        val descriptor = characteristic.getDescriptor(CCCD_UUID) ?: return false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
@@ -249,26 +348,14 @@ object BleGloveClient {
         return true
     }
 
-    /**
-     * Decodes one notification: 0x00 = neutral (gesture released), 'A'..'Z' = letter.
-     * A letter is appended only when it differs from the last appended one, so holding a
-     * gesture produces a single letter. Neutral clears that memory, so "L, release, L"
-     * produces "LL". A >1.5 s pause inserts a space for readability.
-     */
+    /** 0x00 = neutral (ignored), 'A'..'Z' = letter. Every letter received is displayed. */
     private fun onPayload(value: ByteArray) {
         if (value.isEmpty()) return
-        val code = value[0].toInt() and 0xFF
-        if (code == 0) return                       // neutral — not a letter, ignore
-        val ch = code.toChar()
-        if (ch !in 'A'..'Z') return                 // add ' ' here if the firmware ever sends spaces
+        val ch = (value[0].toInt() and 0xFF).toChar()
+        if (ch !in 'A'..'Z') return
         appendLetters(ch.toString())
     }
 
-    /**
-     * Appends a chunk of text. `\b` (backspace) deletes the last letter; other control
-     * characters (e.g. `\r`) are dropped. The oldest characters are discarded once the cap is
-     * reached, because the display only ever shows the tail of the stream anyway.
-     */
     private fun appendLetters(raw: String) {
         if (raw.isEmpty()) return
 
@@ -277,13 +364,50 @@ object BleGloveClient {
             when {
                 ch == '\b' -> if (builder.isNotEmpty()) builder.deleteCharAt(builder.length - 1)
                 ch == '\n' -> builder.append(ch)
-                ch.isISOControl() -> Unit // ignore \r and friends
+                ch.isISOControl() -> Unit
                 else -> builder.append(ch)
             }
         }
 
         val next = builder.toString().takeLast(MAX_CAPTION_CHARS)
         if (next != _caption.value) _caption.value = next
+    }
+
+    /** A connect attempt died, or a live connection dropped. */
+    private fun onLinkLost() {
+        val wasAttempt = opening != null
+        closeGatt()
+        opening?.complete(false)
+        if (wasAttempt) return                          // the attempt's caller decides what's next
+
+        if (userInitiatedDisconnect) {
+            _state.value = BleConnectionState.Idle
+            return
+        }
+        if (savedAddress != null) scheduleReconnect()
+        else fail("Connection lost. Tap \"Connect\" to reconnect.")
+    }
+
+    private fun scheduleReconnect() {
+        if (retryJob?.isActive == true) return
+
+        retryJob = scope.launch {
+            repeat(RECONNECT_ATTEMPTS) {
+                if (userInitiatedDisconnect) return@launch
+                _state.value = BleConnectionState.Reconnecting
+                delay(RECONNECT_DELAY_MS)
+                if (userInitiatedDisconnect) return@launch
+                if (attemptConnectToSaved()) return@launch
+            }
+            if (!userInitiatedDisconnect) {
+                fail("Connection lost. Tap \"Connect\" to reconnect.")
+            }
+        }
+    }
+
+    private fun abandonAttempt() {
+        closeGatt()
+        opening?.complete(false)
     }
 
     private fun stopScan() {

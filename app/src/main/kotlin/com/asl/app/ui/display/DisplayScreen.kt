@@ -1,10 +1,16 @@
 package com.asl.app.ui.display
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -20,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -29,6 +37,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asl.app.ble.BleConnectionState
@@ -48,11 +58,19 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
     val caption by viewModel.caption.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
 
-    // Keep the caption visible for the person reading it.
+    // Keep the caption visible and hide the system bars while this screen is showing.
     val view = LocalView.current
-    DisposableEffect(view) {
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(view, activity) {
         view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+        val controller = activity?.let { WindowInsetsControllerCompat(it.window, view) }
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            view.keepScreenOn = false
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {
@@ -62,8 +80,28 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
             when {
                 !isLandscape -> RotatePrompt()
                 else ->
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        CaptionText(text = caption, modifier = Modifier.weight(1f))
+                    Column(
+                        modifier =
+                            Modifier.fillMaxSize().pointerInput(Unit) {
+                                detectTapGestures(onLongPress = { viewModel.clear() })
+                            }
+                    ) {
+                        if (caption.isEmpty()) {
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Waiting for signs…",
+                                    color = Color(0xFF7A7A7A),
+                                    fontSize = 24.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        } else {
+                            CaptionText(text = caption, modifier = Modifier.weight(1f))
+                        }
+
                         if (connection != BleConnectionState.Connected) {
                             Text(
                                 text = "Not connected",
@@ -77,7 +115,7 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
             }
         }
     }
-}
+}   // ← this closing brace was missing
 
 @Composable
 private fun CaptionText(text: String, modifier: Modifier = Modifier) {
@@ -192,4 +230,13 @@ private fun RotatePrompt() {
             modifier = Modifier.padding(top = 12.dp),
         )
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var context = this
+    while (context is ContextWrapper) {
+        if (context is Activity) return context
+        context = context.baseContext
+    }
+    return null
 }
