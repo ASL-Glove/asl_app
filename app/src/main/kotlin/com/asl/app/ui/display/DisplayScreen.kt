@@ -115,7 +115,7 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
             }
         }
     }
-}   // ← this closing brace was missing
+}
 
 @Composable
 private fun CaptionText(text: String, modifier: Modifier = Modifier) {
