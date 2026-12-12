@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
 data class SetupUiState(
-    val message: String = "Power on the Arduino, then tap Find and connect.",
+    val message: String = "Power on the glove, then tap \"Connect\".",
     val busy: Boolean = false,
     val connected: Boolean = false,
 )
@@ -57,13 +57,13 @@ class BleSetupViewModel(application: Application) : AndroidViewModel(application
 private fun BleConnectionState.toUiState(): SetupUiState =
     when (this) {
         BleConnectionState.Idle -> SetupUiState()
-        BleConnectionState.Scanning -> SetupUiState("Scanning for ASL-Glove…", busy = true)
-        BleConnectionState.Connecting -> SetupUiState("Arduino found. Connecting…", busy = true)
+        BleConnectionState.Scanning -> SetupUiState("Scanning for the glove…", busy = true)
+        BleConnectionState.Connecting -> SetupUiState("Glove found. Connecting…", busy = true)
         BleConnectionState.Discovering ->
-            SetupUiState("Connected. Checking Arduino services…", busy = true)
+            SetupUiState("Connected. Checking configuration…", busy = true)
 
         BleConnectionState.Connected ->
-            SetupUiState("Connected to ASL-Glove. Tap Continue to start the display.", connected = true)
+            SetupUiState("Connected to the glove. Tap \"Continue\" to start the display.", connected = true)
 
         is BleConnectionState.Failed -> SetupUiState(message)
     }

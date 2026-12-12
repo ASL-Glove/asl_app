@@ -67,7 +67,7 @@ fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewMode
                     enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                 }
             } else {
-                viewModel.showError("Bluetooth permission is required to find and connect to the Arduino.")
+                viewModel.showError("Bluetooth permission is required to find and connect to the glove.")
             }
         }
 
@@ -96,7 +96,7 @@ fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewMode
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = "ASL display setup",
+                text = "ASL Glove Setup",
                 fontSize = 36.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
@@ -132,7 +132,7 @@ fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewMode
                         when {
                             uiState.connected -> "Continue"
                             uiState.busy -> "Cancel"
-                            else -> "Find and connect"
+                            else -> "Connect"
                         },
                     fontSize = 22.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
