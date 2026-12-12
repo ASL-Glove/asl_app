@@ -58,8 +58,8 @@ class BleSetupViewModel(application: Application) : AndroidViewModel(application
 private fun BleConnectionState.toUiState(): SetupUiState =
     when (this) {
         BleConnectionState.Idle -> SetupUiState()
-        BleConnectionState.Scanning -> SetupUiState("Scanning for the glove…", busy = true)
-        BleConnectionState.Connecting -> SetupUiState("Glove found. Connecting…", busy = true)
+        BleConnectionState.Scanning -> SetupUiState("Searching for the glove…", busy = true)
+        BleConnectionState.Connecting -> SetupUiState("Connecting…", busy = true)
         BleConnectionState.Discovering ->
             SetupUiState("Connected. Checking configuration…", busy = true)
 
