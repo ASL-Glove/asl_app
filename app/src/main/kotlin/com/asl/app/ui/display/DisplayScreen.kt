@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,8 +50,8 @@ import kotlinx.coroutines.delay
 private const val CURSOR = "▌"
 private val CaptionStyle =
     TextStyle(
-        fontSize = 56.sp,
-        lineHeight = 68.sp,
+        fontSize = 112.sp,
+        lineHeight = 136.sp,
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
     )
@@ -74,7 +77,12 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
     }
 
     Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        BoxWithConstraints(
+            modifier =
+                Modifier.fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
             val isLandscape = maxWidth > maxHeight
 
             when {
@@ -129,18 +137,15 @@ private fun CaptionText(text: String, modifier: Modifier = Modifier) {
     }
 
     BoxWithConstraints(modifier = modifier) {
-        val cursorWidthPx = remember(measurer) {
-            measurer.measure(CURSOR, CaptionStyle, maxLines = 1, softWrap = false).size.width
-        }
-        val availableWidthPx = (constraints.maxWidth - cursorWidthPx).coerceAtLeast(1)
-
-        val lines = remember(text, availableWidthPx) {
-            wrapCaption(text, CaptionStyle, measurer, availableWidthPx)
+        // Wrap against the full width — the cursor only occupies space on the last line,
+        // so only that line gives up a cell (handled inside wrapCaption).
+        val lines = remember(text, constraints.maxWidth) {
+            wrapCaption(text, CaptionStyle, measurer, constraints.maxWidth)
         }
 
         val listState = rememberLazyListState()
-        LaunchedEffect(lines.size, lines.lastOrNull()) {
-            if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+        LaunchedEffect(lines.size) {
+            if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
         }
 
         LazyColumn(state = listState, verticalArrangement = Arrangement.Bottom) {
@@ -172,6 +177,9 @@ private fun CaptionText(text: String, modifier: Modifier = Modifier) {
  * Greedy character wrap measured against the real font, so each returned string fits on one line.
  * Compose's own wrapping is then disabled (`softWrap = false`), which guarantees whole-line
  * scrolling instead of a clipped line at the top.
+ *
+ * The cursor is drawn only after the final line, so only the final line reserves a cell for it;
+ * every other line uses the full width and ends flush with the right edge.
  */
 private fun wrapCaption(
     text: String,
@@ -179,6 +187,9 @@ private fun wrapCaption(
     measurer: TextMeasurer,
     maxWidthPx: Int,
 ): List<String> {
+    fun widthOf(s: String) =
+        measurer.measure(s, style, maxLines = 1, softWrap = false).size.width
+
     val lines = mutableListOf<String>()
     val current = StringBuilder()
 
@@ -191,20 +202,35 @@ private fun wrapCaption(
 
             current.isEmpty() -> if (ch != ' ') current.append(ch)
             else -> {
-                val candidate = current.toString() + ch
-                val fits = measurer.measure(candidate, style, maxLines = 1, softWrap = false).size.width
-                if (fits > maxWidthPx) {
+                if (widthOf(current.toString() + ch) <= maxWidthPx) {
+                    current.append(ch)
+                } else {
                     lines += current.toString()
                     current.clear()
                     if (ch != ' ') current.append(ch)
-                } else {
-                    current.append(ch)
                 }
             }
         }
     }
-
     lines += current.toString()
+
+    // Make room for the cursor on the final line only. The cursor is exactly one
+    // monospace cell wide, so freeing one cell is sufficient.
+    var last = lines.last()
+    if (last.isNotEmpty() && widthOf(last + CURSOR) > maxWidthPx) {
+        val carried = StringBuilder()
+        while (last.isNotEmpty() && widthOf(last + CURSOR) > maxWidthPx) {
+            carried.insert(0, last.last())
+            last = last.dropLast(1)
+        }
+        if (last.isEmpty()) {
+            lines.removeAt(lines.lastIndex)
+        } else {
+            lines[lines.lastIndex] = last
+        }
+        lines += carried.toString()
+    }
+
     return lines
 }
 
