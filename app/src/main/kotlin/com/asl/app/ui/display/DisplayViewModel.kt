@@ -10,4 +10,6 @@ class DisplayViewModel : ViewModel() {
     val connection: StateFlow<BleConnectionState> = BleGloveClient.state
 
     fun clear() = BleGloveClient.clearCaption()
+    fun addSpace() = BleGloveClient.appendSpace()
+    fun deleteLast() = BleGloveClient.deleteLastChar()
 }

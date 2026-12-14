@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asl.app.ble.BleConnectionState
@@ -74,6 +75,22 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
             view.keepScreenOn = false
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    // Phone-side gestures: tilt up → space, tilt down → delete, shake → clear.
+    val appContext = LocalContext.current.applicationContext
+    val gestureDetector =
+        remember(appContext) {
+            TiltShakeDetector(
+                context = appContext,
+                onSpace = viewModel::addSpace,
+                onDelete = viewModel::deleteLast,
+                onClear = viewModel::clear,
+            )
+        }
+    LifecycleResumeEffect(gestureDetector) {
+        gestureDetector.start()
+        onPauseOrDispose { gestureDetector.stop() }
     }
 
     Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {

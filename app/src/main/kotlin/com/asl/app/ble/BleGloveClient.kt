@@ -105,6 +105,15 @@ object BleGloveClient {
         _caption.value = ""
     }
 
+    fun appendSpace() {
+        appendLetters(" ")
+    }
+
+    fun deleteLastChar() {
+        val current = _caption.value
+        if (current.isNotEmpty()) _caption.value = current.dropLast(1)
+    }
+
     /** Called once at app start: silently reconnect to the glove we used last time. */
     fun autoConnectIfPossible() {
         if (savedAddress == null) return
@@ -284,7 +293,13 @@ object BleGloveClient {
 
         val newGatt =
             try {
-                device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                device.connectGatt(
+                    appContext,
+                    false,
+                    gattCallback,
+                    BluetoothDevice.TRANSPORT_LE,
+                    BluetoothDevice.PHY_LE_1M_MASK,
+                )
             } catch (_: Exception) {
                 null
             }
