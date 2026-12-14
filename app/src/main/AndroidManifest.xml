@@ -3,7 +3,7 @@
 
     <uses-feature
         android:name="android.hardware.bluetooth_le"
-        android:required="true" />
+        android:required="false" />
 
     <!-- Android 11 and lower -->
     <uses-permission

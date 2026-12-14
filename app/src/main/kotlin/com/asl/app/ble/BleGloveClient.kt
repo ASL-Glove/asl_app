@@ -20,6 +20,8 @@ import android.os.Build
 import android.os.ParcelUuid
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import com.asl.app.caption.CaptionEditor
+import com.asl.app.gestures.PhoneGestureAction
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -65,8 +67,6 @@ object BleGloveClient {
     private const val CONNECT_TIMEOUT_MS = 8_000L
     private const val RECONNECT_ATTEMPTS = 4
     private const val RECONNECT_DELAY_MS = 2_000L
-    private const val MAX_CAPTION_CHARS = 400
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var adapter: BluetoothAdapter? = null
@@ -102,7 +102,11 @@ object BleGloveClient {
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
 
     fun clearCaption() {
-        _caption.value = ""
+        _caption.value = CaptionEditor.clear()
+    }
+
+    fun applyGesture(action: PhoneGestureAction) {
+        _caption.value = CaptionEditor.applyGesture(_caption.value, action)
     }
 
     /** Called once at app start: silently reconnect to the glove we used last time. */
@@ -369,7 +373,7 @@ object BleGloveClient {
             }
         }
 
-        val next = builder.toString().takeLast(MAX_CAPTION_CHARS)
+        val next = CaptionEditor.limit(builder.toString())
         if (next != _caption.value) _caption.value = next
     }
 

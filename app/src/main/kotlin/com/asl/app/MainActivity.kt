@@ -20,20 +20,25 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ASLAppTheme {
-                // Single source of truth: the activity-scoped BleSetupViewModel.
-                val setupViewModel: BleSetupViewModel = viewModel()
-                val uiState by setupViewModel.state.collectAsStateWithLifecycle()
+                var demoMode by rememberSaveable { mutableStateOf(false) }
 
-                // "Continue" only gates the transition; the real connection
-                // decides whether staying on the display screen is valid.
-                var confirmed by rememberSaveable { mutableStateOf(false) }
+                if (demoMode) {
+                    DisplayScreen(demoMode = true, onExitDemo = { demoMode = false })
+                } else {
+                    // Single source of truth: the activity-scoped BleSetupViewModel.
+                    val setupViewModel: BleSetupViewModel = viewModel()
+                    val uiState by setupViewModel.state.collectAsStateWithLifecycle()
+                    var confirmed by rememberSaveable { mutableStateOf(false) }
 
-                when {
-                    uiState.connected && confirmed -> DisplayScreen()
-                    else -> SetupScreen(
-                        onConnected = { confirmed = true },
-                        viewModel = setupViewModel,
-                    )
+                    when {
+                        uiState.connected && confirmed -> DisplayScreen()
+                        else ->
+                            SetupScreen(
+                                onConnected = { confirmed = true },
+                                onTryGestureDemo = { demoMode = true },
+                                viewModel = setupViewModel,
+                            )
+                    }
                 }
             }
         }

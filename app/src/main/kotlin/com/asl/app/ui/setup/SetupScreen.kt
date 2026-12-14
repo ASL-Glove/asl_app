@@ -36,7 +36,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asl.app.BleSetupViewModel
 
 @Composable
-fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewModel()) {
+fun SetupScreen(
+    onConnected: () -> Unit,
+    onTryGestureDemo: () -> Unit,
+    viewModel: BleSetupViewModel = viewModel(),
+) {
     val context = LocalContext.current
     val uiState by viewModel.state.collectAsStateWithLifecycle()
 
@@ -135,6 +139,15 @@ fun SetupScreen(onConnected: () -> Unit, viewModel: BleSetupViewModel = viewMode
                             else -> "Connect"
                         },
                     fontSize = 22.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(onClick = onTryGestureDemo) {
+                Text(
+                    text = "Try gestures without a glove",
+                    fontSize = 18.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }

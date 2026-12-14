@@ -3,6 +3,11 @@ package com.asl.app.ui.display
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,17 +23,28 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -45,6 +61,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asl.app.ble.BleConnectionState
+import com.asl.app.caption.CaptionEditor
+import com.asl.app.gestures.PhoneGestureAction
+import com.asl.app.gestures.PhoneGestureDetector
 import kotlinx.coroutines.delay
 
 private const val CURSOR = "▌"
@@ -57,9 +76,84 @@ private val CaptionStyle =
     )
 
 @Composable
-fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = viewModel()) {
-    val caption by viewModel.caption.collectAsStateWithLifecycle()
+fun DisplayScreen(
+    modifier: Modifier = Modifier,
+    demoMode: Boolean = false,
+    onExitDemo: () -> Unit = {},
+    viewModel: DisplayViewModel = viewModel(),
+) {
+    val liveCaption by viewModel.caption.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
+    var demoCaption by rememberSaveable { mutableStateOf("") }
+    var lastDemoAction by rememberSaveable { mutableStateOf("No gesture detected yet") }
+    var sensorStatus by rememberSaveable { mutableStateOf("Checking phone motion sensor...") }
+    val caption = if (demoMode) demoCaption else liveCaption
+    val detector = remember { PhoneGestureDetector() }
+    val focusRequester = remember { FocusRequester() }
+    val context = LocalContext.current
+
+    val applyGesture: (PhoneGestureAction) -> Unit = { action ->
+        if (demoMode) {
+            demoCaption = CaptionEditor.applyGesture(demoCaption, action)
+            lastDemoAction =
+                when (action) {
+                    PhoneGestureAction.INSERT_SPACE -> "Face up: inserted a space"
+                    PhoneGestureAction.DELETE_LAST -> "Face down: deleted the last character"
+                    PhoneGestureAction.CLEAR -> "Shake: cleared the caption"
+                }
+        } else {
+            viewModel.applyGesture(action)
+        }
+    }
+    val currentApplyGesture by rememberUpdatedState(applyGesture)
+
+    DisposableEffect(context, detector) {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val listener =
+            object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (event.sensor.type != Sensor.TYPE_ACCELEROMETER || event.values.size < 3) {
+                        return
+                    }
+                    detector
+                        .onAcceleration(
+                            event.values[0],
+                            event.values[1],
+                            event.values[2],
+                            event.timestamp / 1_000_000L,
+                        )
+                        ?.let(currentApplyGesture)
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+
+        sensorStatus =
+            when {
+                accelerometer == null -> "No accelerometer found"
+                sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_GAME) ->
+                    "Phone motion sensor active"
+                else -> "Could not start phone motion sensor"
+            }
+        onDispose { sensorManager.unregisterListener(listener) }
+    }
+
+    LaunchedEffect(demoMode) {
+        if (demoMode) focusRequester.requestFocus()
+    }
+
+    fun handleDemoKey(event: KeyEvent): Boolean {
+        if (!demoMode || event.type != KeyEventType.KeyDown) return false
+        val keyCode = event.nativeKeyEvent.keyCode
+        if (keyCode !in android.view.KeyEvent.KEYCODE_A..android.view.KeyEvent.KEYCODE_Z) {
+            return false
+        }
+        val letter =
+            ('A'.code + keyCode - android.view.KeyEvent.KEYCODE_A).toChar().toString()
+        demoCaption = CaptionEditor.append(demoCaption, letter)
+        return true
+    }
 
     // Keep the caption visible and hide the system bars while this screen is showing.
     val view = LocalView.current
@@ -76,7 +170,19 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
         }
     }
 
-    Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {
+    val screenModifier =
+        modifier.fillMaxSize().then(
+            if (demoMode) {
+                Modifier
+                    .onPreviewKeyEvent(::handleDemoKey)
+                    .focusRequester(focusRequester)
+                    .focusable()
+            } else {
+                Modifier
+            }
+        )
+
+    Surface(modifier = screenModifier, color = Color.Black) {
         BoxWithConstraints(
             modifier =
                 Modifier.fillMaxSize()
@@ -91,7 +197,14 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
                     Column(
                         modifier =
                             Modifier.fillMaxSize().pointerInput(Unit) {
-                                detectTapGestures(onLongPress = { viewModel.clear() })
+                                detectTapGestures(onLongPress = {
+                                    if (demoMode) {
+                                        demoCaption = CaptionEditor.clear()
+                                        lastDemoAction = "Long press: cleared the caption"
+                                    } else {
+                                        viewModel.clear()
+                                    }
+                                })
                             }
                     ) {
                         if (caption.isEmpty()) {
@@ -100,7 +213,12 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "Waiting for signs…",
+                                    text =
+                                        if (demoMode) {
+                                            "Add sample text to try the phone gestures"
+                                        } else {
+                                            "Waiting for signs…"
+                                        },
                                     color = Color(0xFF7A7A7A),
                                     fontSize = 24.sp,
                                     textAlign = TextAlign.Center,
@@ -110,7 +228,20 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
                             CaptionText(text = caption, modifier = Modifier.weight(1f))
                         }
 
-                        if (connection != BleConnectionState.Connected) {
+                        if (demoMode) {
+                            DemoGestureControls(
+                                sensorStatus = sensorStatus,
+                                lastAction = lastDemoAction,
+                                onAddSampleText = {
+                                    demoCaption =
+                                        CaptionEditor.append(
+                                            demoCaption,
+                                            if (demoCaption.isEmpty()) "HELLO" else " HELLO",
+                                        )
+                                },
+                                onExit = onExitDemo,
+                            )
+                        } else if (connection != BleConnectionState.Connected) {
                             Text(
                                 text = "Not connected",
                                 color = Color(0xFF7A7A7A),
@@ -120,6 +251,32 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
                             )
                         }
                     }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DemoGestureControls(
+    sensorStatus: String,
+    lastAction: String,
+    onAddSampleText: () -> Unit,
+    onExit: () -> Unit,
+) {
+    Column {
+        Text(
+            text = "$sensorStatus | $lastAction",
+            color = Color(0xFFB0B0B0),
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onAddSampleText, modifier = Modifier.weight(1f)) {
+                Text("Add sample text")
+            }
+            Button(onClick = onExit, modifier = Modifier.weight(0.7f)) {
+                Text("Exit")
             }
         }
     }
