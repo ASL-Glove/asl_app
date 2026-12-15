@@ -5,12 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -111,21 +109,7 @@ fun DisplayScreen(modifier: Modifier = Modifier, viewModel: DisplayViewModel = v
                                 detectTapGestures(onLongPress = { viewModel.clear() })
                             }
                     ) {
-                        if (caption.isEmpty()) {
-                            Box(
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "Waiting for signs…",
-                                    color = Color(0xFF7A7A7A),
-                                    fontSize = 24.sp,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        } else {
-                            CaptionText(text = caption, modifier = Modifier.weight(1f))
-                        }
+                        CaptionText(text = caption, modifier = Modifier.weight(1f))
 
                         if (connection != BleConnectionState.Connected) {
                             Text(
@@ -154,8 +138,7 @@ private fun CaptionText(text: String, modifier: Modifier = Modifier) {
     }
 
     BoxWithConstraints(modifier = modifier) {
-        // Wrap against the full width — the cursor only occupies space on the last line,
-        // so only that line gives up a cell (handled inside wrapCaption).
+        // Wrap against the full width; the cursor only needs a decision on the final line.
         val lines = remember(text, constraints.maxWidth) {
             wrapCaption(text, CaptionStyle, measurer, constraints.maxWidth)
         }
@@ -195,8 +178,9 @@ private fun CaptionText(text: String, modifier: Modifier = Modifier) {
  * Compose's own wrapping is then disabled (`softWrap = false`), which guarantees whole-line
  * scrolling instead of a clipped line at the top.
  *
- * The cursor is drawn only after the final line, so only the final line reserves a cell for it;
- * every other line uses the full width and ends flush with the right edge.
+ * Every line uses the full width and ends flush with the right edge. The cursor sits right after
+ * the last character; if the final line is completely full, an empty line is appended so the
+ * cursor wraps to the start of the next line instead of pulling the last letter down.
  */
 private fun wrapCaption(
     text: String,
@@ -231,21 +215,12 @@ private fun wrapCaption(
     }
     lines += current.toString()
 
-    // Make room for the cursor on the final line only. The cursor is exactly one
-    // monospace cell wide, so freeing one cell is sufficient.
-    var last = lines.last()
+    // The cursor occupies one cell. If the final line is completely full, give the cursor
+    // its own line instead of pulling the last letter down — a full line stays full, and
+    // the cursor wraps to the start of the next line.
+    val last = lines.last()
     if (last.isNotEmpty() && widthOf(last + CURSOR) > maxWidthPx) {
-        val carried = StringBuilder()
-        while (last.isNotEmpty() && widthOf(last + CURSOR) > maxWidthPx) {
-            carried.insert(0, last.last())
-            last = last.dropLast(1)
-        }
-        if (last.isEmpty()) {
-            lines.removeAt(lines.lastIndex)
-        } else {
-            lines[lines.lastIndex] = last
-        }
-        lines += carried.toString()
+        lines += ""
     }
 
     return lines
