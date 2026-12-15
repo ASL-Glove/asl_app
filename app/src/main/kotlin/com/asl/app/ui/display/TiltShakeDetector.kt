@@ -157,7 +157,7 @@ class TiltShakeDetector(
         const val GESTURE_WINDOW_MS = 900L   // tilt-and-return must happen within this
         const val GESTURE_TIMEOUT_MS = 1_500L
         const val COOLDOWN_MS = 600L
-        const val SHAKE_THRESHOLD = 12f      // |‖a‖ − g| in m/s² — a real flick is 15–40
+        const val SHAKE_THRESHOLD = 9f      // |‖a‖ − g| in m/s² — a real flick is 15–40
         const val SHAKE_PEAKS = 2
         const val PEAK_GAP_MS = 80L
         const val SHAKE_BURST_MS = 800L
